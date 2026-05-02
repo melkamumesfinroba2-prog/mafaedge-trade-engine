@@ -1,0 +1,290 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="UTF-8">
+<title>MafaEdge Trade Engine</title>
+
+<script src="https://cdn.jsdelivr.net/npm/tesseract.js@4/dist/tesseract.min.js"></script>
+
+<style>
+body{
+  background:#0f0f0f;
+  color:#fff;
+  font-family:Arial;
+  padding:20px;
+}
+
+.box{
+  background:#1a1a1a;
+  padding:10px;
+  border-radius:8px;
+  margin-top:10px;
+  white-space:pre-wrap;
+}
+
+.trade{
+  border:1px solid #333;
+  padding:12px;
+  margin:10px 0;
+  border-radius:10px;
+}
+
+.grid{
+  display:grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap:10px;
+}
+
+.field{
+  background:#111;
+  border:1px solid #222;
+  border-radius:8px;
+  padding:8px;
+}
+
+.label{font-size:10px;color:#888;}
+.value{font-size:13px;}
+
+.btn{
+  padding:10px 12px;
+  margin:5px;
+  cursor:pointer;
+  border:none;
+  border-radius:6px;
+}
+
+.ocrBtn{background:#2d6cdf;color:white;}
+.importBtn{background:#00a86b;color:white;}
+.clearBtn{background:#444;color:white;}
+</style>
+</head>
+
+<body>
+
+<h2>MafaEdge Trade Engine</h2>
+
+<!-- 🔥 SEPARATED BUTTONS -->
+<input type="file" id="ocrInput" hidden>
+<button class="btn ocrBtn" onclick="document.getElementById('ocrInput').click()">
+📸 Upload Screenshot (OCR)
+</button>
+
+<input type="file" id="fileInput" accept=".csv,.json,.txt" hidden>
+<button class="btn importBtn" onclick="document.getElementById('fileInput').click()">
+📁 Import Trade File
+</button>
+
+<button class="btn clearBtn" onclick="clearAll()">Clear</button>
+
+<pre id="raw" class="box"></pre>
+<div id="out"></div>
+
+<script>
+
+// ================= OCR =================
+document.getElementById("ocrInput").onchange = async function(e){
+
+const file = e.target.files[0];
+
+const worker = await Tesseract.createWorker();
+await worker.loadLanguage("eng");
+await worker.initialize("eng");
+
+const {data:{text}} = await worker.recognize(file);
+
+document.getElementById("raw").textContent = text;
+
+render(parse(text));
+};
+
+// ================= FILE IMPORT =================
+document.getElementById("fileInput").onchange = function(e){
+
+const file = e.target.files[0];
+const reader = new FileReader();
+
+reader.onload = (event)=>{
+
+let content = event.target.result;
+
+// JSON → OCR format
+if(file.name.endsWith(".json")){
+let arr = JSON.parse(content);
+
+let text = arr.map(t =>
+`${t.symbol}, ${t.side} ${t.lot} ${t.entryTime || ""}
+${t.entryPrice} — ${t.exitPrice} ${t.pnl || ""}`
+).join("\n");
+
+render(parse(text));
+return;
+}
+
+// CSV → OCR format
+if(file.name.endsWith(".csv")){
+let lines = content.split("\n").filter(l=>l.trim());
+
+let text = lines.map(l=>{
+let p = l.split(",");
+return `${p[0]}, ${p[1]} ${p[2]} ${p[5] || ""}
+${p[3]} — ${p[4]} ${p[6] || ""}`;
+}).join("\n");
+
+render(parse(text));
+return;
+}
+
+// TXT → direct OCR format
+render(parse(content));
+};
+
+reader.readAsText(file);
+};
+
+// ================= CORE LOGIC =================
+function clean(text){
+return text
+.replace(/[^a-zA-Z0-9.,:\-\/—\s]/g," ")
+.split("\n")
+.map(l=>l.trim())
+.filter(Boolean);
+}
+
+function merge(lines){
+
+let merged=[];
+let temp="";
+
+for(let l of lines){
+
+if(/EURUSD|USDJPY|GBPUSD|AUDUSD|USDCHF|USDCAD|NZDUSD/.test(l)){
+if(temp) merged.push(temp);
+temp=l;
+}else{
+temp+=" "+l;
+}
+}
+
+if(temp) merged.push(temp);
+
+return merged;
+}
+
+function parse(text){
+
+let lines = clean(text);
+let blocks = merge(lines);
+
+return blocks.map(parseTrade).filter(Boolean);
+}
+
+function parseTrade(block){
+
+let symbol = (block.match(/EURUSD|USDJPY|GBPUSD|AUDUSD|USDCHF|USDCAD|NZDUSD/)||[])[0];
+if(!symbol) return null;
+
+let side = (block.match(/buy|sell/i)||[])[0];
+if(!side) return null;
+side = side.toLowerCase();
+
+let match = block.match(/(\d+\.\d+)\s*[—-]\s*(\d+\.\d+)/);
+if(!match) return null;
+
+let entry = parseFloat(match[1]);
+let exit = parseFloat(match[2]);
+
+// LOT
+let lot = "";
+let nums = block.match(/(\d+(\.\d+)?)/g) || [];
+for(let n of nums){
+let v=parseFloat(n);
+if(v>=0.01 && v<=100){lot=v;break;}
+}
+
+// TIME
+let entryTime = (block.match(/\d{4}\.\d{2}\.\d{2}\s+\d{2}:\d{2}:\d{2}/)||[""])[0];
+
+// PnL
+let pnl = null;
+let after = block.split("—")[1];
+if(after){
+let p = after.match(/-?\d+(\.\d+)?/g);
+if(p) pnl = parseFloat(p[p.length-1]);
+}
+
+// WIN/LOSS
+let result="UNKNOWN";
+
+if(side==="buy"){
+result = entry < exit ? "WIN" : "LOSS";
+}else{
+result = entry > exit ? "WIN" : "LOSS";
+}
+
+return{
+symbol,
+side,
+lot,
+entryPrice:entry,
+exitPrice:exit,
+entryTime,
+pnl,
+result,
+raw:block
+};
+}
+
+// ================= UI =================
+function field(l,v){
+return `
+<div class="field">
+<div class="label">${l}</div>
+<div class="value">${v ?? "-"}</div>
+</div>`;
+}
+
+function render(trades){
+
+let out=document.getElementById("out");
+out.innerHTML="";
+
+if(!trades.length){
+out.innerHTML="<div class='box'>No trades detected</div>";
+return;
+}
+
+trades.forEach((t,i)=>{
+
+let div=document.createElement("div");
+div.className="trade";
+
+div.innerHTML=`
+<h3 style="color:#0f0">T${i+1}</h3>
+
+<div class="grid">
+${field("Symbol",t.symbol)}
+${field("Side",t.side)}
+${field("Lot",t.lot)}
+${field("Entry Price",t.entryPrice)}
+${field("Exit Price",t.exitPrice)}
+${field("Entry Time",t.entryTime)}
+${field("PnL",t.pnl)}
+${field("Result",t.result)}
+</div>
+
+<div style="font-size:11px;color:#777;margin-top:8px">${t.raw}</div>
+`;
+
+out.appendChild(div);
+});
+}
+
+function clearAll(){
+document.getElementById("raw").textContent="";
+document.getElementById("out").innerHTML="";
+}
+
+</script>
+
+</body>
+</html>
